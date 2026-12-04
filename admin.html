@@ -32,6 +32,12 @@
 <div id="overlay" id="overlay">
   <div id="pw-modal">
     <h2 style="margin:0 0 8px">老師管理頁面</h2>
+    <div id="api-setup-block" style="display:none;text-align:left;margin-bottom:16px;background:var(--accent-lt,#ebf5f4);border-radius:8px;padding:12px">
+      <div style="font-size:13px;font-weight:700;margin-bottom:6px">第一步：貼上 Apps Script 網址</div>
+      <input type="url" id="api-url-input" placeholder="https://script.google.com/macros/s/.../exec"
+        style="font-size:13px;padding:8px;width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--fg);font-family:inherit">
+      <div style="font-size:11px;color:var(--muted);margin-top:4px">部署後複製 .../exec 網址貼在這裡</div>
+    </div>
     <p class="text-muted text-sm">請輸入密碼</p>
     <input type="password" id="pw-input" placeholder="密碼" style="margin:12px 0;font-size:16px;text-align:center">
     <div id="pw-err" class="hidden" style="color:#c53030;font-size:13px;margin-bottom:8px"></div>
@@ -53,10 +59,20 @@ let autoRefreshTimer;
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('pw-btn').addEventListener('click', tryLogin);
   document.getElementById('pw-input').addEventListener('keydown', e => { if(e.key==='Enter') tryLogin(); });
-  if (DEMO) { adminPw = DEMO_PW; afterLogin(); }
+  if (DEMO) { adminPw = DEMO_PW; afterLogin(); return; }
+  // 若未設定 API 網址，顯示輸入欄
+  if (!getApiUrl()) {
+    document.getElementById('api-setup-block').style.display = '';
+  }
 });
 
 async function tryLogin() {
+  // 若有輸入 API 網址，先儲存
+  const apiInput = document.getElementById('api-url-input');
+  if (apiInput && apiInput.value.trim()) {
+    setApiUrl(apiInput.value.trim());
+    document.getElementById('api-setup-block').style.display = 'none';
+  }
   const pw = document.getElementById('pw-input').value;
   const btn = document.getElementById('pw-btn');
   btn.disabled = true; btn.textContent = '驗證中...';
