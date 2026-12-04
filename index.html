@@ -203,14 +203,14 @@ function renderStep2() {
       </div>
 
       <div class="card mb-2">
-        <label>✨ 值得學習的地方</label>
-        <textarea id="good" rows="3" maxlength="300" placeholder="他們這次做得不錯的地方是..."></textarea>
+        <label>💬 口頭回饋</label>
+        <textarea id="good" rows="3" maxlength="300" placeholder="對這組報告的整體回饋、感想或建議..."></textarea>
         <div class="char-count"><span id="good-cc">0</span>/300 字</div>
         <div id="good-err" class="hidden" style="color:#c53030;font-size:13px;margin-top:4px"></div>
       </div>
 
       <div class="card mb-2">
-        <label>❓ 我想問這組（選填）</label>
+        <label>❓ 我想問的問題（選填）</label>
         <textarea id="ask" rows="2" maxlength="300" placeholder="有什麼疑問或想了解更多..."></textarea>
         <div class="char-count"><span id="ask-cc">0</span>/300 字</div>
       </div>
@@ -258,7 +258,7 @@ function renderStep2() {
     const good = document.getElementById('good').value.trim();
     const goodErr = document.getElementById('good-err');
     if (!good || good.length < 10) {
-      goodErr.textContent = '請填寫「值得學習的地方」（至少 10 字）';
+      goodErr.textContent = '請填寫「口頭回饋」（至少 10 字）';
       goodErr.classList.remove('hidden');
       document.getElementById('good').focus();
       return;
