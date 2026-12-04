@@ -47,12 +47,32 @@ function makeDemoDefaults() {
 // ── 預設設定 ─────────────────────────────────────────────
 function defaultSettings(cls) {
   const name = CLS_NAME[cls];
+  if (cls === 'ch') {
+    return {
+      open: false,
+      title: '九誠 第三次上課 口頭報告',
+      groups: [
+        '第1組 牛頓／質量對速度的影響',
+        '第2組 牛頓／氣球動力車',
+        '第3組 焦耳／上課時公布',
+        '第4組 牛頓／慣性實驗',
+        '第5組 伽利略／自由落體',
+        '第6組 瑪麗・居禮／抽氣裝置',
+      ],
+      criteria: [
+        { id: 'c1', text: '科學家介紹' },
+        { id: 'c2', text: '實驗設計' },
+        { id: 'c3', text: '口頭表達' },
+        { id: 'c4', text: '創意可行性' },
+      ],
+      currentGroup: '第1組 牛頓／質量對速度的影響',
+      prompt: '',
+    };
+  }
   return {
     open: false,
-    title: name + ' 第二次實驗口頭報告',
-    groups: cls === 'st'
-      ? ['第1組','第2組','第3組','第4組','第5組','第6組','第7組']
-      : ['第1組','第2組','第3組','第4組','第5組','第6組'],
+    title: '九聖 第二次實驗口頭報告',
+    groups: ['第1組','第2組','第3組','第4組','第5組','第6組','第7組'],
     criteria: [
       { id: 'c1', text: '口頭表達清晰度' },
       { id: 'c2', text: '實驗設計邏輯性' },
