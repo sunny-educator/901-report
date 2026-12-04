@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>課堂同儕互評 — 組別報告</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<link rel="stylesheet" href="style.css?v=2">
+<script src="config.js"></script>
+<style>
+  @media print {
+    .no-print { display: none !important; }
+    .page-break { page-break-before: always; }
+    .card { box-shadow: none; border: 1px solid #ccc; }
+    body { font-size: 12px; }
+    a { color: inherit; text-decoration: none; }
+  }
+  .stat-num { font-size: clamp(28px,5vw,42px); font-weight: 900; }
+  .stat-label { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .ref-line { position: absolute; top: 0; bottom: 0; border-left: 2px dashed var(--muted); pointer-events: none; }
+  .bar-track-wrap { position: relative; }
+  .feed-item { border-left: 3px solid var(--accent); padding: 10px 12px; margin-bottom: 8px; border-radius: 0 6px 6px 0; background: var(--card); border: 1px solid var(--border); border-left-width: 3px; }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+<div id="app" class="container-sm" style="padding-top:16px;padding-bottom:60px"></div>
+
+<script src="common.js?v=2"></script>
+<script>
+const cls = getClsParam();
+const params = new URLSearchParams(location.search);
+const initGroup = params.get('group') || '';
+let settings = null;
+let feed = [];
+let comments = {};
+let currentGroup = '';
+
+async function init() {
+  if (!cls) { renderNoCls(); return; }
+  document.documentElement.style.setProperty('--accent', CLS_COLOR[cls]);
+  document.documentElement.style.setProperty('--accent-lt', CLS_BG[cls]);
+  renderLoading();
+  const res = await fetchAll(cls);
+  if (!res.ok) { renderError(res.error); return; }
+  settings = res.settings;
+  feed = (res.feed || []).filter(f => !f.hidden);
+  if (initGroup) currentGroup = initGroup;
+  else currentGroup = settings.groups[0] || '';
+  renderPage();
+}
+
+function renderNoCls() {
+  document.getElementById('app').innerHTML = `
+    <div style="text-align:center;padding:60px 20px">
+      <h2>請選擇班級</h2>
+      <div style="display:flex;gap:12px;justify-content:center">
+        <a href="${buildUrl('report.html','st')}" class="btn btn-primary" style="background:var(--st);text-decoration:none">九聖</a>
+        <a href="${buildUrl('report.html','ch')}" class="btn btn-primary" style="background:var(--ch);text-decoration:none">九誠</a>
+      </div>
+    </div>`;
+}
+
+function renderLoading() {
+  document.getElementById('app').innerHTML = `<div style="text-align:center;padding:60px;color:var(--muted)">載入中...</div>`;
+}
+function renderError(msg) {
+  document.getElementById('app').innerHTML = `<div style="text-align:center;padding:60px;color:#c53030">⚠️ ${esc(msg||'錯誤')}</div>`;
+}
+
+async function loadComments() {
+  for (const g of settings.groups) {
+    const res = await adminOp('', 'getComment', { cls, group: g });
+    if (res.ok) comments[g] = res.text || '';
+  }
+}
+
+function renderPage() {
+  const app = document.getElementById('app');
+  const col = CLS_COLOR[cls];
+  const bg = CLS_BG[cls];
+  const all = currentGroup === '__all__';
+  const groups = all ? settings.groups : [currentGroup];
+
+  // 全班平均（用於參考線）
+  const classAvgs = (settings.criteria||[]).map(c => {
+    const vals = feed.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+    return { id: c.id, avg: vals.length?(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(2):null };
+  });
+  const totalClassAvg = feed.length ? (feed.reduce((s,f)=>s+(f.avg||0),0)/feed.length).toFixed(2) : null;
+
+  app.innerHTML = `
+    <!-- 控制列 -->
+    <div class="page-header no-print" style="--accent:${col}">
+      <div class="page-title">${esc(CLS_NAME[cls])} 報告</div>
+      <div style="display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap">
+        <select id="group-sel" onchange="switchGroup(this.value)" style="font-size:14px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--fg)">
+          ${settings.groups.map(g=>`<option value="${esc(g)}" ${g===currentGroup?'selected':''}>${esc(g)}</option>`).join('')}
+          <option value="__all__" ${currentGroup==='__all__'?'selected':''}>所有組別（列印版）</option>
+        </select>
+        <button class="btn btn-primary btn-sm no-print" onclick="window.print()" style="background:${col}">🖨 列印 / PDF</button>
+        <button class="btn btn-ghost btn-sm no-print" onclick="copyForAI()">🤖 複製給 AI</button>
+      </div>
+    </div>
+
+    <!-- 報告本體 -->
+    <div id="report-body">
+      ${groups.map((g, gi) => renderGroupReport(g, classAvgs, totalClassAvg, gi > 0)).join('')}
+    </div>`;
+
+  // 非同步載入評語
+  setTimeout(async () => {
+    for (const g of groups) {
+      const res = await adminOp('', 'getComment', { cls, group: g });
+      if (res.ok && res.text) {
+        const el = document.getElementById(`cmt-${g}`);
+        if (el) el.textContent = res.text;
+        const wrap = document.getElementById(`cmt-wrap-${g}`);
+        if (wrap) wrap.style.display = '';
+      }
+    }
+  }, 100);
+}
+
+function renderGroupReport(group, classAvgs, totalClassAvg, addBreak) {
+  const col = CLS_COLOR[cls];
+  const bg = CLS_BG[cls];
+  const gf = feed.filter(f => f.group === group);
+  const n = gf.length;
+
+  // 分數統計
+  const criStats = (settings.criteria||[]).map(c => {
+    const vals = gf.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+    const avg = vals.length ? vals.reduce((a,b)=>a+b,0)/vals.length : 0;
+    const classRef = classAvgs.find(x=>x.id===c.id);
+    return { ...c, avg, pct: (avg/5*100).toFixed(0), classAvg: classRef?.avg };
+  });
+  const groupAvg = n ? (gf.reduce((s,f)=>s+(f.avg||0),0)/n).toFixed(2) : '—';
+
+  // 問題清單（非空）
+  const questions = gf.filter(f => f.ask && f.ask.trim()).map(f => ({ name: f.name, ask: f.ask }));
+  const goods = gf.filter(f => f.good && f.good.trim()).map(f => ({ name: f.name, good: f.good }));
+
+  return `
+    ${addBreak ? '<div class="page-break"></div>' : ''}
+    <div style="margin-bottom:32px">
+      <!-- 組別標題 -->
+      <div class="card mb-2" style="background:${bg};text-align:center;padding:16px 24px">
+        <div style="font-size:13px;color:var(--muted)">${esc(CLS_NAME[cls])} · 同儕互評報告</div>
+        <div style="font-size:clamp(22px,5vw,32px);font-weight:900;color:${col};margin:4px 0">${esc(group)}</div>
+        <div style="font-size:13px;color:var(--muted)">${new Date().toLocaleDateString('zh-TW',{year:'numeric',month:'long',day:'numeric'})}</div>
+      </div>
+
+      <!-- 統計三格 -->
+      <div class="col-3 mb-2">
+        <div class="card" style="text-align:center">
+          <div class="stat-num" style="color:${col}">${n}</div>
+          <div class="stat-label">回饋份數</div>
+        </div>
+        <div class="card" style="text-align:center">
+          <div class="stat-num" style="color:${col}">${groupAvg}</div>
+          <div class="stat-label">本組總平均</div>
+        </div>
+        <div class="card" style="text-align:center">
+          <div class="stat-num" style="color:var(--muted)">${totalClassAvg || '—'}</div>
+          <div class="stat-label">全班平均</div>
+        </div>
+      </div>
+
+      ${n === 0 ? `<div class="card" style="text-align:center;color:var(--muted);padding:30px">這組尚無回饋</div>` : `
+      <!-- 各項平均 -->
+      <div class="card mb-2">
+        <div style="font-size:13px;font-weight:700;color:${col};margin-bottom:12px">各評分項目平均</div>
+        ${criStats.map(c => {
+          const refPct = c.classAvg ? (parseFloat(c.classAvg)/5*100).toFixed(0) : null;
+          return `
+          <div style="margin-bottom:14px">
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+              <span style="font-size:14px;font-weight:600">${esc(c.text)}</span>
+              <span style="font-size:13px;color:${col};font-weight:700">${c.avg.toFixed(2)} 分
+                ${c.classAvg ? `<span style="color:var(--muted);font-weight:400;font-size:12px">（全班 ${c.classAvg}）</span>` : ''}
+              </span>
+            </div>
+            <div class="bar-track-wrap">
+              <div class="bar-track">
+                <div class="bar-fill" style="width:${c.pct}%;background:${col}"></div>
+              </div>
+              ${refPct ? `<div class="ref-line" style="left:${refPct}%"></div>` : ''}
+            </div>
+          </div>`;
+        }).join('')}
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">虛線 = 全班平均參考線</div>
+      </div>
+
+      <!-- 老師評語 -->
+      <div id="cmt-wrap-${esc(group)}" style="display:none" class="card mb-2" style="border-left:4px solid ${col}">
+        <div style="font-size:13px;font-weight:700;color:${col};margin-bottom:6px">老師評語</div>
+        <p id="cmt-${esc(group)}" style="margin:0;white-space:pre-wrap"></p>
+      </div>
+
+      <!-- 值得學習的地方 -->
+      ${goods.length ? `
+      <div class="card mb-2">
+        <div style="font-size:13px;font-weight:700;color:${col};margin-bottom:10px">✨ 同學說：值得學習的地方</div>
+        ${goods.slice(0, 15).map(item => `
+          <div class="feed-item" style="border-left-color:${col}">
+            <div style="font-size:12px;color:var(--muted);margin-bottom:3px">${esc(item.name||'匿名')}</div>
+            <div style="font-size:14px">${esc(item.good)}</div>
+          </div>`).join('')}
+      </div>` : ''}
+
+      <!-- 問題收集 -->
+      ${questions.length ? `
+      <div class="card mb-2">
+        <div style="font-size:13px;font-weight:700;color:${col};margin-bottom:10px">❓ 同學的提問（${questions.length} 則）</div>
+        ${questions.map((item, i) => `
+          <div class="feed-item" style="border-left-color:#744210">
+            <div style="font-size:12px;color:var(--muted);margin-bottom:3px">${i+1}. ${esc(item.name||'匿名')}</div>
+            <div style="font-size:14px">${esc(item.ask)}</div>
+          </div>`).join('')}
+      </div>` : ''}
+
+      <!-- 修改建議（供 AI 生成） -->
+      <div class="card mb-2 no-print" style="border:2px dashed var(--border)">
+        <div style="font-size:13px;font-weight:700;margin-bottom:6px">🤖 請 AI 給建議</div>
+        <p class="text-sm text-muted">點下方按鈕，複製這組資料給 Claude 或 ChatGPT 分析，可以請 AI 給出修改方向建議。</p>
+        <button class="btn btn-ghost btn-sm" onclick="copyGroupForAI('${esc(group)}')">複製「${esc(group)}」的引導分析指令</button>
+      </div>
+      `}
+    </div>`;
+}
+
+function switchGroup(g) {
+  currentGroup = g;
+  renderPage();
+}
+window.switchGroup = switchGroup;
+
+function copyForAI() {
+  const all = currentGroup === '__all__';
+  const groups = all ? settings.groups : [currentGroup];
+  let text = `請幫我分析「${CLS_NAME[cls]}」`;
+  if (!all) text += `「${currentGroup}」`;
+  text += `的同儕互評資料，提供：\n`;
+  text += `1. 表現強項（附引用）\n2. 建議改進的地方（附引用）\n3. 值得討論的問題\n4. 給老師下一步的教學建議\n\n`;
+  groups.forEach(g => {
+    const gf = feed.filter(f => f.group === g);
+    if (!gf.length) return;
+    const avg = (gf.reduce((s,f)=>s+(f.avg||0),0)/gf.length).toFixed(1);
+    text += `\n=== ${g} === （${gf.length} 份，平均 ${avg} 分）\n`;
+    (settings.criteria||[]).forEach(c => {
+      const vals = gf.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+      const a = vals.length ? (vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(1) : '-';
+      text += `  ${c.text}：${a} 分\n`;
+    });
+    text += `\n  值得學習的地方：\n`;
+    gf.filter(f=>f.good).forEach(f => { text += `  - ${f.good}\n`; });
+    const qs = gf.filter(f=>f.ask);
+    if (qs.length) {
+      text += `\n  同學的提問：\n`;
+      qs.forEach(f => { text += `  - ${f.ask}\n`; });
+    }
+  });
+  copyText(text);
+  toast('已複製！可貼到 Claude 或 ChatGPT 分析');
+}
+window.copyForAI = copyForAI;
+
+function copyGroupForAI(group) {
+  const gf = feed.filter(f => f.group === group);
+  if (!gf.length) { toast('這組尚無回饋'); return; }
+  let text = `請分析這組同儕互評，請告訴我：\n1. 他們最強的地方\n2. 建議如何改進\n3. 同學提問中值得課堂討論的題目\n\n`;
+  text += `組別：${group}（${CLS_NAME[cls]}）\n評分項目：${(settings.criteria||[]).map(c=>c.text).join('、')}\n\n`;
+  gf.forEach(f => {
+    text += `\n[回饋 ${f.name||'匿名'}]\n`;
+    (settings.criteria||[]).forEach(c => { text += `  ${c.text}：${(f.scores||{})[c.id]||0} 分\n`; });
+    if (f.good) text += `  值得學習：${f.good}\n`;
+    if (f.ask) text += `  想問：${f.ask}\n`;
+  });
+  copyText(text);
+  toast('已複製！');
+}
+window.copyGroupForAI = copyGroupForAI;
+
+init();
+</script>
+</body>
+</html>

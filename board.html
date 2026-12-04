@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>課堂同儕互評 — 公佈欄</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<link rel="stylesheet" href="style.css?v=2">
+<script src="config.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  body { overflow: hidden; height: 100vh; }
+  #board { display: flex; flex-direction: column; height: 100vh; padding: 12px; gap: 10px; }
+  #top-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  #main-row { display: flex; gap: 12px; flex: 1; min-height: 0; }
+  #left-col { display: flex; flex-direction: column; gap: 10px; flex: 1; min-width: 0; }
+  #right-col { width: 280px; display: flex; flex-direction: column; gap: 10px; }
+  #feed { overflow-y: auto; flex: 1; }
+  .feed-card { animation: slideIn .4s ease both; }
+  @keyframes slideIn { from{opacity:0;transform:translateX(-10px)} to{opacity:1;transform:none} }
+  .feed-card.new-flash { animation: flash .6s ease both; }
+  @keyframes flash { 0%{background:#fefcbf} 100%{background:var(--card)} }
+  /* 大螢幕字級 */
+  .board-title { font-size: clamp(18px,2.5vw,28px); font-weight:900; }
+  .board-group { font-size: clamp(22px,3vw,36px); font-weight:900; }
+  .board-count { font-size: clamp(20px,2.2vw,28px); }
+  .bar-label { font-size: clamp(13px,1.4vw,17px); }
+  /* 鍵盤提示 */
+  .key-hint { font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--border);
+              border-radius: 4px; padding: 1px 6px; font-family: monospace; }
+  /* QR visible toggle */
+  #qr-box { transition: opacity .3s; }
+  #qr-box.qr-hidden { opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+<div id="board">
+  <!-- 動態填入 -->
+</div>
+
+<script src="common.js?v=2"></script>
+<script>
+let curCls = getClsParam() || 'st';
+let settings = { st: null, ch: null };
+let feeds    = { st: [], ch: [] };
+let totalMap = {};
+let showQr   = true;
+let questionOnly = false;
+let pollErr  = 0;
+
+// ── 初始化 ───────────────────────────────────────────────
+function init() {
+  setAccent(curCls);
+  loadData();
+  setInterval(async () => {
+    const r = await fetchAll(curCls);
+    if (!r.ok) { pollErr++; if (pollErr > 2) showStatus('⚠ 連線不穩，重試中', true); return; }
+    pollErr = 0; showStatus('即時更新中', false);
+    const oldLen = feeds[curCls].length;
+    feeds[curCls] = r.feed || [];
+    settings[curCls] = r.settings;
+    if (feeds[curCls].length !== oldLen) renderBoard(true);
+    else renderBoard(false);
+  }, 4000);
+
+  // 鍵盤快捷鍵
+  document.addEventListener('keydown', e => {
+    if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+    if (e.key === 'q' || e.key === 'Q') { showQr = !showQr; renderBoard(false); }
+    if (e.key === 'a' || e.key === 'A') { questionOnly = !questionOnly; renderBoard(false); }
+    if (e.key === 'Escape') { questionOnly = false; renderBoard(false); }
+    if (e.key === '1') switchCls('st');
+    if (e.key === '2') switchCls('ch');
+  });
+}
+
+function setAccent(k) {
+  document.documentElement.style.setProperty('--accent', CLS_COLOR[k]);
+  document.documentElement.style.setProperty('--accent-lt', CLS_BG[k]);
+}
+
+function switchCls(k) {
+  if (k === curCls) return;
+  curCls = k;
+  setAccent(k);
+  if (!settings[k]) { loadData(); return; }
+  renderBoard(false);
+}
+
+async function loadData() {
+  for (const k of ['st','ch']) {
+    const r = await fetchAll(k);
+    if (r.ok) {
+      feeds[k] = r.feed || [];
+      settings[k] = r.settings;
+    }
+  }
+  renderBoard(false);
+}
+
+function showStatus(msg, isErr) {
+  const el = document.getElementById('status-txt');
+  if (el) { el.textContent = msg; el.style.color = isErr ? '#c53030' : ''; }
+}
+
+// ── 渲染整個公佈欄 ────────────────────────────────────────
+function renderBoard(hasNew) {
+  const cfg = settings[curCls] || {};
+  const feed = questionOnly
+    ? (feeds[curCls] || []).filter(f => f.ask)
+    : (feeds[curCls] || []);
+  const col = CLS_COLOR[curCls];
+  const stuUrl = buildUrl('index.html', curCls);
+
+  // 各項平均
+  const avgs = (cfg.criteria || []).map(c => {
+    const vals = (feeds[curCls]||[]).map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+    return { text: c.text, avg: vals.length?(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(1):'-', n:vals.length };
+  });
+
+  const feedHtml = feed.length === 0
+    ? `<div style="text-align:center;padding:40px;color:var(--muted)">等待同學填寫...</div>`
+    : feed.slice(0, 40).map((item, i) => `
+      <div class="feed-card${hasNew && i===0?' new-flash':''}" style="border-left:4px solid ${col};padding:12px;border-radius:var(--r,8px);background:var(--card);border:1px solid var(--border);border-left-width:4px;margin-bottom:8px">
+        <div class="feed-meta">
+          <span class="feed-group" style="color:${col}">${esc(item.group||'')}</span>
+          <span class="feed-time">${esc(item.name||'匿名')} · ${timeAgo(item.ts)}</span>
+        </div>
+        <div class="feed-scores">
+          ${(cfg.criteria||[]).map(c=>`${esc(c.text)}${'★'.repeat((item.scores||{})[c.id]||0)}${'☆'.repeat(5-((item.scores||{})[c.id]||0))}`).join(' · ')}
+        </div>
+        ${item.good?`<div class="feed-good">✨ ${esc(item.good)}</div>`:''}
+        ${item.ask?`<div class="feed-ask">❓ ${esc(item.ask)}</div>`:''}
+      </div>`).join('');
+
+  const barHtml = avgs.map(a => {
+    const pct = a.avg !== '-' ? (parseFloat(a.avg)/5*100).toFixed(0) : 0;
+    return `<div class="bar-wrap">
+      <div class="bar-label">${esc(a.text)}</div>
+      <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${col}"></div></div>
+      <div class="bar-val" style="color:${col}">${a.avg}</div>
+    </div>`;
+  }).join('');
+
+  document.getElementById('board').innerHTML = `
+    <!-- Top bar -->
+    <div id="top-bar">
+      <span class="board-title" style="color:${col}">${esc(CLS_NAME[curCls])} 課堂同儕互評</span>
+      <span class="${cfg.open?'chip chip-open':'chip chip-pause'}">${cfg.open?'開放中':'暫停中'}</span>
+      <span id="status-txt" style="font-size:13px;color:var(--muted)">即時更新中</span>
+      <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        <button class="tab-btn ${curCls==='st'?'active':''}" onclick="switchCls('st')" style="--accent:var(--st);--accent-lt:var(--st-lt);padding:6px 14px;font-size:14px">九聖 <kbd class="key-hint">1</kbd></button>
+        <button class="tab-btn ${curCls==='ch'?'active':''}" onclick="switchCls('ch')" style="--accent:var(--ch);--accent-lt:var(--ch-lt);padding:6px 14px;font-size:14px">九誠 <kbd class="key-hint">2</kbd></button>
+        <button class="btn btn-ghost btn-sm" onclick="showQr=!showQr;renderBoard(false)" title="QR Code (Q)">QR <kbd class="key-hint">Q</kbd></button>
+        <button class="btn btn-ghost btn-sm" onclick="questionOnly=!questionOnly;renderBoard(false)" style="${questionOnly?'background:var(--accent-lt);border-color:'+col:''}" title="只看提問 (A)">只看提問 <kbd class="key-hint">A</kbd></button>
+        <button class="btn btn-ghost btn-sm" onclick="toggleFullscreen()" title="全螢幕 (F)">全螢幕 <kbd class="key-hint">F</kbd></button>
+      </div>
+    </div>
+
+    ${cfg.prompt?`<div class="card" style="border-left:4px solid ${col};background:${CLS_BG[curCls]};padding:12px 16px">
+      <div style="font-size:11px;color:var(--muted);letter-spacing:.4px;margin-bottom:2px">老師的討論主題</div>
+      <div style="font-size:clamp(16px,2vw,24px);font-weight:700">${esc(cfg.prompt)}</div>
+    </div>`:''}
+
+    <!-- Main -->
+    <div id="main-row">
+      <div id="left-col">
+        <div class="card" style="display:flex;align-items:center;gap:16px;padding:12px 16px">
+          <div>
+            <div style="font-size:12px;color:var(--muted)">正在評的組別</div>
+            <div class="board-group" style="color:${col}">${esc(cfg.currentGroup||'—')}</div>
+          </div>
+          <div style="margin-left:auto;text-align:right">
+            <div style="font-size:12px;color:var(--muted)">回饋總份數</div>
+            <div class="board-count" style="font-weight:900;color:${col}">${(feeds[curCls]||[]).length}</div>
+          </div>
+          ${questionOnly?`<div class="chip chip-info">只顯示提問</div>`:''}
+        </div>
+        <div id="feed" class="flex-1">${feedHtml}</div>
+      </div>
+
+      <div id="right-col">
+        <div class="card">
+          <div style="font-size:13px;font-weight:700;margin-bottom:10px;color:${col}">各項平均分數</div>
+          ${barHtml || '<div class="text-muted text-sm">尚無資料</div>'}
+        </div>
+        <div class="card" id="qr-box" style="${showQr?'':'opacity:0;pointer-events:none'}">
+          <div id="qr-inner" style="text-align:center;margin-bottom:8px"></div>
+          <div style="font-size:12px;color:var(--muted);text-align:center">掃描填寫 ${esc(CLS_NAME[curCls])}</div>
+        </div>
+      </div>
+    </div>`;
+
+  // 生成 QR code
+  setTimeout(() => {
+    const qrEl = document.getElementById('qr-inner');
+    if (!qrEl || !showQr) return;
+    qrEl.innerHTML = '';
+    if (typeof QRCode !== 'undefined') {
+      new QRCode(qrEl, { text: location.origin + location.pathname.replace('board.html','') + stuUrl, width:160, height:160, correctLevel:QRCode.CorrectLevel.M });
+    } else {
+      qrEl.innerHTML = `<div style="font-size:11px;word-break:break-all">${stuUrl}</div>`;
+    }
+  }, 50);
+}
+
+function toggleFullscreen() {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen().catch(()=>{});
+  } else {
+    document.exitFullscreen().catch(()=>{});
+  }
+}
+
+window.switchCls = switchCls;
+init();
+hitCounter('class-feedback-board');
+</script>
+</body>
+</html>

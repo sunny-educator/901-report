@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>課堂同儕互評</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<link rel="stylesheet" href="style.css?v=2">
+<script src="config.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  body { padding-bottom: 60px; }
+  .cls-btn { font-size: clamp(22px,5vw,34px); padding: 20px 48px; border-radius: 12px; }
+  .group-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+  .group-btn {
+    padding: 14px 10px; border-radius: 10px; border: 2px solid var(--border);
+    font-size: 16px; font-weight: 600; cursor: pointer; background: var(--card);
+    color: var(--fg); text-align: center; transition: var(--transition);
+    font-family: inherit;
+  }
+  .group-btn:hover { border-color: var(--accent); }
+  .group-btn.done { border-color: var(--accent); background: var(--accent-lt); color: var(--accent); }
+  .step { display: none; }
+  .step.active { display: block; }
+  .score-row { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+  .score-label { font-weight: 600; font-size: 16px; min-width: 160px; flex: 1; }
+  .score-result { font-size: 14px; color: var(--accent); font-weight: 600; min-width: 60px; }
+  .char-count { font-size: 12px; color: var(--muted); text-align: right; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+<div id="app" class="container-sm" style="padding-top:20px"></div>
+
+<script src="common.js?v=2"></script>
+<script>
+const cls = getClsParam();
+let settings = null;
+let selectedGroup = null;
+let scores = {};
+let submitCooldown = {};  // groupKey → timestamp
+
+// ── 入口 ─────────────────────────────────────────────────
+function init() {
+  if (!cls) { renderPicker(); return; }
+  document.documentElement.style.setProperty('--accent', CLS_COLOR[cls]);
+  document.documentElement.style.setProperty('--accent-lt', CLS_BG[cls]);
+  loadSettings();
+}
+
+// ── 學生班級選擇頁 ────────────────────────────────────────
+function renderPicker() {
+  const app = document.getElementById('app');
+  app.innerHTML = `
+    <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;text-align:center;padding:24px">
+      <h1 style="margin:0;font-size:clamp(22px,5vw,32px)">課堂同儕互評</h1>
+      <p style="margin:0;color:var(--muted)">請選擇你的班級</p>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;justify-content:center">
+        <a href="${buildUrl('index.html','st')}" class="btn btn-primary cls-btn" style="background:var(--st);text-decoration:none">九聖</a>
+        <a href="${buildUrl('index.html','ch')}" class="btn btn-primary cls-btn" style="background:var(--ch);text-decoration:none">九誠</a>
+      </div>
+    </div>`;
+}
+
+// ── 載入設定 ─────────────────────────────────────────────
+let pollTimer;
+async function loadSettings() {
+  renderLoading('載入中...');
+  const res = await fetchSettings(cls);
+  if (!res.ok) { renderError(res.error); return; }
+  settings = res.settings;
+  scores = {};
+  settings.criteria.forEach(c => { scores[c.id] = 0; });
+
+  if (!settings.open) {
+    renderWaiting();
+    clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      const r = await fetchSettings(cls);
+      if (r.ok && r.settings.open) { clearInterval(pollTimer); settings = r.settings; renderStep1(); }
+    }, 8000);
+  } else {
+    renderStep1();
+  }
+}
+
+// ── 等待畫面 ─────────────────────────────────────────────
+function renderWaiting() {
+  document.getElementById('app').innerHTML = `
+    <div style="text-align:center;padding:60px 20px">
+      <div style="font-size:48px;margin-bottom:16px">⏸️</div>
+      <h2 style="color:var(--accent)">${esc(CLS_NAME[cls])}</h2>
+      <p>老師目前還沒開放填寫</p>
+      <p class="text-muted text-sm">每 8 秒自動確認一次，開放後會自動出現評分頁面</p>
+      <div style="margin-top:16px"><div class="chip chip-pause">暫停填寫中</div></div>
+    </div>`;
+}
+
+// ── Step 1：選組別 ────────────────────────────────────────
+function renderStep1() {
+  const app = document.getElementById('app');
+  const done = getDoneGroups();
+  app.innerHTML = `
+    <div class="page-header" style="--accent:${CLS_COLOR[cls]}">
+      <div class="page-title">${esc(CLS_NAME[cls])}</div>
+      <div style="font-size:14px;color:var(--muted);margin-left:auto">${esc(settings.title)}</div>
+      <div class="chip chip-open">開放填寫中</div>
+    </div>
+    <p style="font-weight:600">第一步：選擇要評的組別</p>
+    <div class="group-grid">
+      ${settings.groups.map(g => {
+        const isDone = done.includes(g);
+        return `<button class="group-btn ${isDone?'done':''}" onclick="selectGroup('${esc(g)}')" data-g="${esc(g)}">
+          ${esc(g)}${isDone ? '<br><span style="font-size:11px">✓ 已送出</span>':''}
+        </button>`;
+      }).join('')}
+    </div>
+    <p class="text-sm text-muted mt-2">12 小時內評過的組別標 ✓，可再補充</p>`;
+}
+
+// ── 選好組別 → Step 2：填評分 ─────────────────────────────
+function selectGroup(group) {
+  selectedGroup = group;
+  scores = {};
+  settings.criteria.forEach(c => { scores[c.id] = 0; });
+  renderStep2();
+}
+
+function renderStep2() {
+  const app = document.getElementById('app');
+  const criHtml = settings.criteria.map(c => `
+    <div class="score-row" data-cid="${esc(c.id)}">
+      <div class="score-label">${esc(c.text)}</div>
+      <div class="stars" id="stars-${esc(c.id)}">
+        ${[1,2,3,4,5].map(n=>`<span class="star" data-cid="${esc(c.id)}" data-v="${n}" title="${starLabel(n)}">★</span>`).join('')}
+      </div>
+      <div class="score-result" id="sv-${esc(c.id)}">—</div>
+    </div>`).join('');
+
+  const promptHtml = settings.prompt
+    ? `<div class="card mb-2" style="border-left:4px solid ${CLS_COLOR[cls]};background:${CLS_BG[cls]}">
+        <div style="font-size:11px;color:var(--muted);letter-spacing:.4px;margin-bottom:4px">老師的討論主題</div>
+        <div style="font-size:17px;font-weight:700">${esc(settings.prompt)}</div>
+       </div>` : '';
+
+  app.innerHTML = `
+    <div class="page-header" style="--accent:${CLS_COLOR[cls]}">
+      <div class="page-title">${esc(CLS_NAME[cls])}</div>
+      <button class="btn btn-ghost btn-sm" onclick="renderStep1()" style="margin-left:auto">換一組</button>
+    </div>
+
+    <div class="card mb-2" style="text-align:center;background:${CLS_BG[cls]}">
+      <div class="text-muted text-sm">正在評</div>
+      <div style="font-size:28px;font-weight:900;color:${CLS_COLOR[cls]}">${esc(selectedGroup)}</div>
+    </div>
+
+    ${promptHtml}
+
+    <form id="sf">
+      <div class="card mb-2">
+        <div class="text-muted text-sm mb-1" style="font-weight:700;letter-spacing:.4px;text-transform:uppercase">評分項目</div>
+        ${criHtml}
+        <div id="score-err" class="hidden" style="color:#c53030;font-size:13px;margin-top:4px"></div>
+      </div>
+
+      <div class="card mb-2">
+        <label>✨ 值得學習的地方</label>
+        <textarea id="good" rows="3" maxlength="300" placeholder="他們這次做得不錯的地方是..."></textarea>
+        <div class="char-count"><span id="good-cc">0</span>/300 字</div>
+        <div id="good-err" class="hidden" style="color:#c53030;font-size:13px;margin-top:4px"></div>
+      </div>
+
+      <div class="card mb-2">
+        <label>❓ 我想問這組（選填）</label>
+        <textarea id="ask" rows="2" maxlength="300" placeholder="有什麼疑問或想了解更多..."></textarea>
+        <div class="char-count"><span id="ask-cc">0</span>/300 字</div>
+      </div>
+
+      <div class="card mb-2">
+        <label>你的名字（選填）</label>
+        <input type="text" id="nm" maxlength="20" placeholder="匿名" value="${esc(localStorage.getItem('fb_name')||'')}">
+      </div>
+
+      <button type="submit" id="sbtn" class="btn btn-primary btn-block btn-lg" style="background:${CLS_COLOR[cls]}">送出回饋</button>
+    </form>`;
+
+  // Star 互動
+  document.querySelectorAll('.star').forEach(s => {
+    s.addEventListener('click', () => {
+      const cid = s.dataset.cid, v = parseInt(s.dataset.v);
+      scores[cid] = v;
+      document.querySelectorAll(`.star[data-cid="${cid}"]`).forEach((x, i) => x.classList.toggle('on', i < v));
+      const sv = document.getElementById('sv-' + cid);
+      if (sv) sv.textContent = v + ' 分・' + starLabel(v);
+    });
+  });
+
+  // 字數計數
+  ['good','ask'].forEach(id => {
+    const ta = document.getElementById(id);
+    const cc = document.getElementById(id + '-cc');
+    ta.addEventListener('input', () => { if(cc) cc.textContent = ta.value.length; });
+  });
+
+  // 送出
+  document.getElementById('sf').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    // 驗證
+    const unrated = settings.criteria.filter(c => !scores[c.id]);
+    const scoreErr = document.getElementById('score-err');
+    if (unrated.length) {
+      scoreErr.textContent = `還有 ${unrated.length} 個項目沒評分：${unrated.map(c=>c.text).join('、')}`;
+      scoreErr.classList.remove('hidden');
+      scoreErr.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+    scoreErr.classList.add('hidden');
+
+    const good = document.getElementById('good').value.trim();
+    const goodErr = document.getElementById('good-err');
+    if (!good || good.length < 10) {
+      goodErr.textContent = '請填寫「值得學習的地方」（至少 10 字）';
+      goodErr.classList.remove('hidden');
+      document.getElementById('good').focus();
+      return;
+    }
+    goodErr.classList.add('hidden');
+
+    const name = document.getElementById('nm').value.trim();
+    if (name) localStorage.setItem('fb_name', name);
+
+    const btn = document.getElementById('sbtn');
+    btn.disabled = true; btn.textContent = '送出中...';
+
+    // 重新取設定，確保使用最新評分項目
+    const latestRes = await fetchSettings(cls);
+    if (latestRes.ok && latestRes.settings) {
+      const newCri = latestRes.settings.criteria;
+      const oldCri = settings.criteria;
+      const changed = JSON.stringify(newCri) !== JSON.stringify(oldCri);
+      if (changed) {
+        settings = latestRes.settings;
+        toast('老師更新了評分項目，已自動重新載入，請再送出一次');
+        btn.disabled = false; btn.textContent = '送出回饋';
+        renderStep2(); return;
+      }
+    }
+
+    const res = await submitFeedback(cls, {
+      group: selectedGroup, scores, good,
+      ask: document.getElementById('ask').value.trim(),
+      name: name || '匿名',
+    });
+
+    if (res.ok) {
+      markDone(selectedGroup);
+      renderSuccess();
+    } else {
+      toast('送出失敗：' + (res.error || '請再試一次'));
+      btn.disabled = false; btn.textContent = '送出回饋';
+    }
+  });
+}
+
+// ── 送出成功 ─────────────────────────────────────────────
+function renderSuccess() {
+  const remaining = settings.groups.filter(g => !getDoneGroups().includes(g));
+  document.getElementById('app').innerHTML = `
+    <div style="text-align:center;padding:60px 20px">
+      <div style="font-size:56px">🎉</div>
+      <h2 style="color:${CLS_COLOR[cls]}">送出成功！</h2>
+      <p>已完成 <strong>${esc(selectedGroup)}</strong> 的評分</p>
+      ${remaining.length > 0
+        ? `<p class="text-muted">還有 ${remaining.length} 組可以評</p>
+           <button class="btn btn-primary mt-2" onclick="renderStep1()" style="background:${CLS_COLOR[cls]}">再評另一組</button>`
+        : `<p class="text-muted">所有組別都評完了 ✓</p>`}
+    </div>`;
+}
+
+// ── 錯誤 / 載入 ───────────────────────────────────────────
+function renderLoading(msg) {
+  document.getElementById('app').innerHTML = `<div style="text-align:center;padding:60px;color:var(--muted)">${msg}</div>`;
+}
+function renderError(msg) {
+  document.getElementById('app').innerHTML = `<div style="text-align:center;padding:60px;color:#c53030">⚠️ ${esc(msg||'錯誤')}</div>`;
+}
+
+// ── 已評組別（localStorage）──────────────────────────────
+function doneKey() { return `fb_done_${cls}_${new Date().toDateString()}`; }
+function getDoneGroups() {
+  try { return JSON.parse(localStorage.getItem(doneKey()) || '[]'); }
+  catch { return []; }
+}
+function markDone(group) {
+  const done = getDoneGroups();
+  if (!done.includes(group)) done.push(group);
+  localStorage.setItem(doneKey(), JSON.stringify(done));
+}
+
+// ── 星星標籤 ─────────────────────────────────────────────
+function starLabel(n) {
+  return ['','需加油','還可以','不錯','很好','超棒'][n] || '';
+}
+
+init();
+hitCounter('class-feedback-student');
+</script>
+</body>
+</html>

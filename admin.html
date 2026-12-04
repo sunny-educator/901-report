@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>課堂同儕互評 — 老師管理</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<link rel="stylesheet" href="style.css?v=2">
+<script src="config.js"></script>
+<style>
+  .section-title {
+    font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.4px;
+    text-transform:uppercase;margin-bottom:10px;
+  }
+  .toggle-open { font-size:16px;padding:12px 24px; }
+  #setup-wizard { background:var(--card);border:2px dashed var(--border);border-radius:var(--radius);padding:24px; }
+  .step-num { display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;
+              border-radius:999px;background:var(--accent,#1a5252);color:#fff;font-size:13px;
+              font-weight:700;margin-right:8px;flex-shrink:0; }
+  .criterion-row { display:flex;gap:6px;margin-bottom:6px;align-items:center; }
+  .criterion-row input { flex:1; }
+  .feed-row { font-size:14px;border-bottom:1px solid var(--border);padding:10px 0; }
+  .feed-row:last-child { border-bottom:none; }
+  .comment-box { width:100%;margin-top:6px; }
+  #overlay { position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:200;
+             display:flex;align-items:center;justify-content:center;padding:16px; }
+  #pw-modal { background:var(--card);border-radius:var(--radius);padding:28px;max-width:380px;width:100%;text-align:center; }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+<div id="overlay" id="overlay">
+  <div id="pw-modal">
+    <h2 style="margin:0 0 8px">老師管理頁面</h2>
+    <p class="text-muted text-sm">請輸入密碼</p>
+    <input type="password" id="pw-input" placeholder="密碼" style="margin:12px 0;font-size:16px;text-align:center">
+    <div id="pw-err" class="hidden" style="color:#c53030;font-size:13px;margin-bottom:8px"></div>
+    <button id="pw-btn" class="btn btn-primary btn-block" style="font-size:16px">登入</button>
+    <p class="text-sm text-muted mt-1">Demo 模式密碼：<code>demo</code>（網址加 <code>?demo=1</code>）</p>
+  </div>
+</div>
+
+<div id="app" style="display:none;padding:16px 16px 80px;max-width:900px;margin:0 auto"></div>
+
+<script src="common.js?v=2"></script>
+<script>
+let adminPw = '';
+let adminData = { settings_st: null, settings_ch: null, feed_st: [], feed_ch: [] };
+let curTab = 'st';
+let autoRefreshTimer;
+
+// ── 密碼登入 ─────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('pw-btn').addEventListener('click', tryLogin);
+  document.getElementById('pw-input').addEventListener('keydown', e => { if(e.key==='Enter') tryLogin(); });
+  if (DEMO) { adminPw = DEMO_PW; afterLogin(); }
+});
+
+async function tryLogin() {
+  const pw = document.getElementById('pw-input').value;
+  const btn = document.getElementById('pw-btn');
+  btn.disabled = true; btn.textContent = '驗證中...';
+  const res = await adminOp(pw, 'check');
+  if (res.ok) {
+    adminPw = pw;
+    document.getElementById('pw-err').classList.add('hidden');
+    afterLogin();
+  } else {
+    document.getElementById('pw-err').textContent = res.error || '密碼錯誤';
+    document.getElementById('pw-err').classList.remove('hidden');
+    btn.disabled = false; btn.textContent = '登入';
+  }
+}
+
+async function afterLogin() {
+  document.getElementById('overlay').style.display = 'none';
+  document.getElementById('app').style.display = 'block';
+  await loadAllData();
+  renderAdmin();
+  autoRefreshTimer = setInterval(async () => {
+    // 只更新 feed，不覆蓋正在編輯的輸入框
+    const res = await adminOp(adminPw, 'list');
+    if (res.ok) {
+      adminData.feed_st = res.feed_st || [];
+      adminData.feed_ch = res.feed_ch || [];
+      refreshFeedOnly();
+    }
+  }, 10000);
+}
+
+async function loadAllData() {
+  const res = await adminOp(adminPw, 'list');
+  if (!res.ok) { toast('載入失敗：' + res.error); return; }
+  for (const cls of ALL_CLS) {
+    adminData['settings_' + cls] = res['settings_' + cls] || defaultSettings(cls);
+    adminData['feed_' + cls] = res['feed_' + cls] || [];
+  }
+}
+
+// ── 渲染管理頁 ────────────────────────────────────────────
+function renderAdmin() {
+  const app = document.getElementById('app');
+  const cls = curTab;
+  const cfg = adminData['settings_' + cls] || defaultSettings(cls);
+  const feed = adminData['feed_' + cls] || [];
+  const col = CLS_COLOR[cls];
+  const bg = CLS_BG[cls];
+
+  const apiUrl = getApiUrl();
+  const stuUrl = location.origin + location.pathname.replace('admin.html','') + buildUrl('index.html', cls);
+  const boardUrl = location.origin + location.pathname.replace('admin.html','') + buildUrl('board.html', cls);
+
+  // 各項統計
+  const stats = (cfg.criteria||[]).map(c => {
+    const vals = feed.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+    return { text: c.text, avg: vals.length?(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(2):'-', n:vals.length };
+  });
+  const totalAvg = feed.length ? (feed.reduce((s,f)=>(s + (f.avg||0)), 0)/feed.length).toFixed(2) : '-';
+
+  app.innerHTML = `
+    <!-- Header -->
+    <div class="page-header" style="--accent:${col}">
+      <div class="page-title">🔧 老師管理</div>
+      <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="tab-btn ${cls==='st'?'active':''}" onclick="switchTab('st')" style="--accent:var(--st);--accent-lt:var(--st-lt)">九聖</button>
+        <button class="tab-btn ${cls==='ch'?'active':''}" onclick="switchTab('ch')" style="--accent:var(--ch);--accent-lt:var(--ch-lt)">九誠</button>
+      </div>
+    </div>
+
+    ${!apiUrl && !DEMO ? `
+    <div id="setup-wizard" class="mb-2">
+      <h3 style="margin:0 0 16px;color:${col}">第一次使用設定嚮導</h3>
+      ${setupWizardHtml()}
+    </div>` : ''}
+
+    <!-- 開放/暫停 + 標題 -->
+    <div class="col-2 mb-2">
+      <div class="card">
+        <div class="section-title">班級標題</div>
+        <input type="text" id="cfg-title" value="${esc(cfg.title)}" oninput="dirtyCfg()" maxlength="40">
+      </div>
+      <div class="card" style="text-align:center">
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">填寫狀態</div>
+        <button id="open-btn" class="btn toggle-open btn-block ${cfg.open?'btn-danger':'btn-success'}" onclick="toggleOpen()">
+          ${cfg.open ? '⏸ 暫停填寫' : '▶ 開放填寫'}
+        </button>
+        <div class="mt-1"><span class="${cfg.open?'chip chip-open':'chip chip-pause'}">${cfg.open?'開放中':'暫停中'}</span></div>
+      </div>
+    </div>
+
+    <!-- 學生連結 -->
+    <div class="card mb-2" style="background:${bg}">
+      <div class="section-title">學生連結 (${esc(CLS_NAME[cls])})</div>
+      <div class="d-flex mb-1">
+        <code class="flex-1" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${stuUrl}</code>
+        <button class="btn btn-ghost btn-sm" onclick="copyText('${stuUrl.replace(/'/g,'&#39;')}')">複製</button>
+        <a href="${buildUrl('board.html',cls)}" target="_blank" class="btn btn-ghost btn-sm" style="text-decoration:none">📺 開公佈欄</a>
+      </div>
+      <div id="qr-mini" style="margin-top:8px"></div>
+    </div>
+
+    <!-- 即時討論主題 -->
+    <div class="card mb-2" style="border:2px dashed ${col}">
+      <div class="section-title" style="color:${col}">💬 即時討論主題（老師改 → 學生手機馬上看到）</div>
+      <div class="d-flex">
+        <input type="text" id="prompt-input" value="${esc(cfg.prompt)}" placeholder="輸入今天的討論問題或提示..." class="flex-1" maxlength="100">
+        <button class="btn btn-primary btn-sm" onclick="savePrompt()" style="background:${col};white-space:nowrap">發布</button>
+        <button class="btn btn-ghost btn-sm" onclick="clearPrompt()">清除</button>
+      </div>
+    </div>
+
+    <!-- 設定區 -->
+    <div class="col-2 mb-2">
+      <!-- 目前組別 -->
+      <div class="card">
+        <div class="section-title">目前評分組別</div>
+        <div id="groups-list">
+          ${(cfg.groups||[]).map(g=>`
+            <label style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;border:2px solid ${g===cfg.currentGroup?col:'var(--border)'};background:${g===cfg.currentGroup?bg:'transparent'};margin-bottom:4px">
+              <input type="radio" name="grp" value="${esc(g)}" ${g===cfg.currentGroup?'checked':''} onchange="setCurrentGroup(this.value)" style="accent-color:${col}">
+              ${esc(g)}
+            </label>`).join('')}
+        </div>
+        <div class="mt-1 d-flex">
+          <input type="text" id="new-group" placeholder="新增組別名稱" style="flex:1;font-size:14px">
+          <button class="btn btn-ghost btn-sm" onclick="addGroup()">新增</button>
+        </div>
+      </div>
+
+      <!-- 評分項目 -->
+      <div class="card">
+        <div class="section-title">評分項目（可即時修改）</div>
+        <div id="criteria-list">
+          ${(cfg.criteria||[]).map((c,i)=>`
+            <div class="criterion-row">
+              <input type="text" value="${esc(c.text)}" onchange="updateCriterion(${i},this.value)" style="font-size:14px">
+              <button class="btn btn-danger btn-sm" onclick="removeCriterion(${i})" title="刪除">✕</button>
+            </div>`).join('')}
+        </div>
+        <div id="add-cri-row" class="hidden mt-1 d-flex">
+          <input type="text" id="new-cri" placeholder="新評分項目" style="flex:1;font-size:14px">
+          <button class="btn btn-primary btn-sm" onclick="confirmAddCri()" style="background:${col}">確認</button>
+          <button class="btn btn-ghost btn-sm" onclick="cancelAddCri()">取消</button>
+        </div>
+        <button id="add-cri-btn" class="btn btn-ghost btn-sm mt-1 btn-block" onclick="showAddCri()">+ 新增項目</button>
+      </div>
+    </div>
+
+    <button id="save-btn" class="btn btn-primary btn-block mb-2 hidden" onclick="saveSettings()" style="background:${col}">💾 儲存設定變更</button>
+
+    <!-- 統計 -->
+    <div class="card mb-2">
+      <div class="section-title">各組統計</div>
+      <div style="overflow-x:auto">
+        <table style="width:100%;border-collapse:collapse;font-size:14px">
+          <thead>
+            <tr style="border-bottom:2px solid var(--border)">
+              <th style="text-align:left;padding:6px 8px">組別</th>
+              <th style="padding:6px 8px">份數</th>
+              <th style="padding:6px 8px">總平均</th>
+              ${(cfg.criteria||[]).map(c=>`<th style="padding:6px 8px">${esc(c.text)}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>
+            ${(cfg.groups||[]).map(g => {
+              const gf = feed.filter(f=>f.group===g);
+              if (!gf.length) return `<tr><td style="padding:6px 8px">${esc(g)}</td><td colspan="99" style="padding:6px 8px;color:var(--muted)">0 份</td></tr>`;
+              const gavg = (gf.reduce((s,f)=>s+(f.avg||0),0)/gf.length).toFixed(1);
+              const criAvgs = (cfg.criteria||[]).map(c=>{
+                const vals=gf.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+                return vals.length?(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(1):'-';
+              });
+              return `<tr style="border-bottom:1px solid var(--border)">
+                <td style="padding:6px 8px;font-weight:600">${esc(g)}</td>
+                <td style="padding:6px 8px;text-align:center">${gf.length}</td>
+                <td style="padding:6px 8px;text-align:center;color:${col};font-weight:700">${gavg}</td>
+                ${criAvgs.map(a=>`<td style="padding:6px 8px;text-align:center">${a}</td>`).join('')}
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 老師評語 -->
+    <div class="card mb-2">
+      <div class="section-title">老師評語</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <div></div>
+        <a href="${buildUrl('report.html',cls)}" target="_blank" class="btn btn-ghost btn-sm" style="text-decoration:none">📄 開啟所有組別報告</a>
+      </div>
+      ${(cfg.groups||[]).map(g=>`
+        <div class="mb-2">
+          <div style="font-weight:700;margin-bottom:4px;color:${col}">${esc(g)}</div>
+          <textarea id="cmt-${esc(g)}" class="comment-box" rows="2" placeholder="寫給 ${esc(g)} 的評語..." onchange="saveComment('${esc(g)}',this.value)"></textarea>
+          <div class="d-flex mt-1">
+            <a href="${buildUrl('report.html',cls)+'&group='+encodeURIComponent(g)}" target="_blank" class="btn btn-ghost btn-sm" style="text-decoration:none">看這組報告</a>
+            <button class="btn btn-ghost btn-sm" onclick="copyReportLink('${esc(g)}')">複製報告連結</button>
+          </div>
+        </div>`).join('')}
+    </div>
+
+    <!-- 所有回饋 -->
+    <div class="card mb-2">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <div class="section-title" style="margin:0">所有回饋（${feed.length} 則）</div>
+        <div class="d-flex">
+          <button class="btn btn-ghost btn-sm" onclick="exportExcel()">📊 匯出 Excel</button>
+          <button class="btn btn-ghost btn-sm" onclick="copyForAI()">🤖 複製給 AI 分析</button>
+          <button class="btn btn-danger btn-sm" onclick="clearData()">🗑 清空</button>
+        </div>
+      </div>
+      <div id="feed-list">
+        ${renderFeedList(feed, cfg)}
+      </div>
+    </div>`;
+
+  // 載入評語
+  setTimeout(() => {
+    (cfg.groups||[]).forEach(async g => {
+      const res = await adminOp(adminPw, 'getComment', { cls: curTab, group: g });
+      const ta = document.getElementById('cmt-' + g);
+      if (ta && res.ok) ta.value = res.text || '';
+    });
+    // QR code
+    const qrEl = document.getElementById('qr-mini');
+    if (qrEl && typeof QRCode !== 'undefined') {
+      new QRCode(qrEl, { text: stuUrl, width: 100, height: 100, correctLevel: QRCode.CorrectLevel.M });
+    }
+  }, 100);
+}
+
+function renderFeedList(feed, cfg) {
+  if (!feed.length) return '<div class="text-muted text-sm text-center" style="padding:20px">尚無回饋</div>';
+  return feed.map(item => `
+    <div class="feed-row">
+      <div class="d-flex">
+        <span style="font-weight:700">${esc(item.group||'')} · ${esc(item.name||'匿名')}</span>
+        <span class="text-muted text-sm">${timeAgo(item.ts)}</span>
+        <span style="margin-left:auto">平均 <strong>${(item.avg||0).toFixed(1)}</strong></span>
+        <button class="btn btn-ghost btn-sm" onclick="toggleHide('${esc(item.id)}','${item.hidden?'false':'true'}')" style="font-size:12px">
+          ${item.hidden ? '👁 顯示' : '🙈 隱藏'}
+        </button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin:3px 0">
+        ${(cfg.criteria||[]).map(c=>`${esc(c.text)}:${(item.scores||{})[c.id]||0}★`).join(' | ')}
+      </div>
+      ${item.good?`<div style="font-size:14px">✨ ${esc(item.good)}</div>`:''}
+      ${item.ask?`<div style="font-size:13px;color:var(--muted)">❓ ${esc(item.ask)}</div>`:''}
+      ${item.hidden?'<div class="chip chip-pause" style="font-size:11px;margin-top:4px">已隱藏</div>':''}
+    </div>`).join('');
+}
+
+function refreshFeedOnly() {
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  const feed = adminData['feed_' + curTab] || [];
+  const el = document.getElementById('feed-list');
+  if (el) el.innerHTML = renderFeedList(feed, cfg);
+}
+
+// ── 設定操作 ──────────────────────────────────────────────
+function switchTab(k) {
+  curTab = k;
+  renderAdmin();
+}
+window.switchTab = switchTab;
+
+function dirtyCfg() {
+  document.getElementById('save-btn')?.classList.remove('hidden');
+}
+
+function getCfgFromForm() {
+  const cfg = { ...adminData['settings_' + curTab] };
+  cfg.title = document.getElementById('cfg-title')?.value?.trim() || cfg.title;
+  return cfg;
+}
+
+async function saveSettings() {
+  const cfg = getCfgFromForm();
+  const res = await adminOp(adminPw, 'save', { cls: curTab, settings: cfg });
+  if (res.ok) {
+    adminData['settings_' + curTab] = cfg;
+    toast('設定已儲存 ✓');
+    document.getElementById('save-btn')?.classList.add('hidden');
+  } else { toast('儲存失敗：' + res.error); }
+}
+
+async function toggleOpen() {
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  cfg.open = !cfg.open;
+  const res = await adminOp(adminPw, 'save', { cls: curTab, settings: cfg });
+  if (res.ok) {
+    adminData['settings_' + curTab] = cfg;
+    const btn = document.getElementById('open-btn');
+    if (btn) {
+      btn.className = `btn toggle-open btn-block ${cfg.open ? 'btn-danger' : 'btn-success'}`;
+      btn.textContent = cfg.open ? '⏸ 暫停填寫' : '▶ 開放填寫';
+    }
+    toast(cfg.open ? '✅ 已開放填寫' : '⏸ 已暫停填寫');
+  } else { toast('操作失敗：' + res.error); }
+}
+window.toggleOpen = toggleOpen;
+
+async function setCurrentGroup(g) {
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  cfg.currentGroup = g;
+  await adminOp(adminPw, 'save', { cls: curTab, settings: cfg });
+  adminData['settings_' + curTab] = cfg;
+}
+window.setCurrentGroup = setCurrentGroup;
+
+async function savePrompt() {
+  const val = document.getElementById('prompt-input').value.trim();
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  cfg.prompt = val;
+  const res = await adminOp(adminPw, 'save', { cls: curTab, settings: cfg });
+  if (res.ok) { adminData['settings_' + curTab] = cfg; toast('✓ 主題已更新！學生立刻看得到'); }
+  else toast('儲存失敗：' + res.error);
+}
+window.savePrompt = savePrompt;
+
+async function clearPrompt() {
+  document.getElementById('prompt-input').value = '';
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  cfg.prompt = '';
+  await adminOp(adminPw, 'save', { cls: curTab, settings: cfg });
+  adminData['settings_' + curTab] = cfg;
+}
+window.clearPrompt = clearPrompt;
+
+async function updateCriterion(i, text) {
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  cfg.criteria[i].text = text.trim();
+  adminData['settings_' + curTab] = cfg;
+  dirtyCfg();
+}
+window.updateCriterion = updateCriterion;
+
+async function removeCriterion(i) {
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  if (cfg.criteria.length <= 1) { toast('至少保留一個評分項目'); return; }
+  cfg.criteria.splice(i, 1);
+  const res = await adminOp(adminPw, 'save', { cls: curTab, settings: cfg });
+  if (res.ok) { adminData['settings_' + curTab] = cfg; renderAdmin(); }
+  else toast('刪除失敗：' + res.error);
+}
+window.removeCriterion = removeCriterion;
+
+function showAddCri() {
+  document.getElementById('add-cri-row').classList.remove('hidden');
+  document.getElementById('add-cri-btn').classList.add('hidden');
+  document.getElementById('new-cri').focus();
+}
+window.showAddCri = showAddCri;
+
+function cancelAddCri() {
+  document.getElementById('add-cri-row').classList.add('hidden');
+  document.getElementById('add-cri-btn').classList.remove('hidden');
+}
+window.cancelAddCri = cancelAddCri;
+
+async function confirmAddCri() {
+  const text = document.getElementById('new-cri').value.trim();
+  if (!text) { toast('請輸入項目名稱'); return; }
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  cfg.criteria.push({ id: 'c' + Date.now(), text });
+  const res = await adminOp(adminPw, 'save', { cls: curTab, settings: cfg });
+  if (res.ok) { adminData['settings_' + curTab] = cfg; renderAdmin(); }
+  else toast('新增失敗：' + res.error);
+}
+window.confirmAddCri = confirmAddCri;
+
+async function addGroup() {
+  const name = document.getElementById('new-group').value.trim();
+  if (!name) { toast('請輸入組別名稱'); return; }
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  if (cfg.groups.includes(name)) { toast('組別已存在'); return; }
+  if (cfg.groups.length >= 30) { toast('最多 30 組'); return; }
+  cfg.groups.push(name);
+  const res = await adminOp(adminPw, 'save', { cls: curTab, settings: cfg });
+  if (res.ok) { adminData['settings_' + curTab] = cfg; renderAdmin(); }
+  else toast('新增失敗：' + res.error);
+}
+window.addGroup = addGroup;
+
+async function toggleHide(id, hidden) {
+  const isHide = hidden === 'true';
+  const res = await adminOp(adminPw, 'hide', { cls: curTab, id, hidden: isHide });
+  if (res.ok) {
+    const feed = adminData['feed_' + curTab] || [];
+    const idx = feed.findIndex(f => f.id === id);
+    if (idx >= 0) feed[idx].hidden = isHide;
+    refreshFeedOnly();
+  } else { toast('操作失敗：' + res.error); }
+}
+window.toggleHide = toggleHide;
+
+async function saveComment(group, text) {
+  await adminOp(adminPw, 'comment', { cls: curTab, group, text });
+}
+window.saveComment = saveComment;
+
+async function clearData() {
+  const cfg = adminData['settings_' + curTab] || defaultSettings(curTab);
+  const cls = curTab;
+  if (!confirm(`確定清空「${CLS_NAME[cls]}」的所有回饋資料？\n後端會先備份，再清空。`)) return;
+  if (!confirm('再確認一次：清空後資料不會自動顯示，備份在試算表「備份_...」工作表。繼續？')) return;
+  const res = await adminOp(adminPw, 'clear', { cls });
+  if (res.ok) { adminData['feed_' + cls] = []; refreshFeedOnly(); toast('已清空 ✓'); }
+  else toast('清空失敗：' + res.error);
+}
+window.clearData = clearData;
+
+function copyReportLink(group) {
+  const url = location.origin + location.pathname.replace('admin.html','') + buildUrl('report.html', curTab) + '&group=' + encodeURIComponent(group);
+  copyText(url);
+}
+window.copyReportLink = copyReportLink;
+
+// ── AI 分析 ──────────────────────────────────────────────
+function copyForAI() {
+  const cls = curTab;
+  const cfg = adminData['settings_' + cls] || defaultSettings(cls);
+  const feed = (adminData['feed_' + cls] || []).filter(f => !f.hidden);
+  let text = `請幫我整理以下「${CLS_NAME[cls]}」班的同儕互評資料，提供：\n`;
+  text += `1. 各組強項與待加強（引用原話）\n2. 最值得討論的 5~8 個好問題\n`;
+  text += `3. 學生的概念理解狀況\n4. 給老師下一堂課的建議\n\n`;
+  text += `=== 評分項目 ===\n${cfg.criteria.map(c=>c.text).join('、')}\n\n`;
+  text += `=== 各組平均 ===\n`;
+  (cfg.groups||[]).forEach(g => {
+    const gf = feed.filter(f=>f.group===g);
+    if (!gf.length) return;
+    const avg = (gf.reduce((s,f)=>s+(f.avg||0),0)/gf.length).toFixed(1);
+    text += `${g}：${avg} 分（${gf.length} 份）\n`;
+  });
+  text += `\n=== 所有回饋 ===\n`;
+  feed.forEach(f => {
+    text += `\n[${f.group}] ${f.name||'匿名'}\n`;
+    (cfg.criteria||[]).forEach(c=>{text += `  ${c.text}：${(f.scores||{})[c.id]||0} 分\n`;});
+    if (f.good) text += `  值得學習：${f.good}\n`;
+    if (f.ask) text += `  想問：${f.ask}\n`;
+  });
+  copyText(text);
+  toast('已複製！可貼到 Claude 或 ChatGPT 分析');
+}
+window.copyForAI = copyForAI;
+
+// ── 匯出 Excel ───────────────────────────────────────────
+async function exportExcel() {
+  const cls = curTab;
+  const cfg = adminData['settings_' + cls] || defaultSettings(cls);
+  const feed = adminData['feed_' + cls] || [];
+  if (!feed.length) { toast('尚無資料可匯出'); return; }
+
+  // 動態載入 SheetJS
+  if (typeof XLSX === 'undefined') {
+    toast('載入 SheetJS 中...');
+    await new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+      s.onload = resolve; s.onerror = reject;
+      document.head.appendChild(s);
+    });
+  }
+
+  const headers = ['時間','組別','總平均','姓名',...(cfg.criteria||[]).map(c=>c.text),'值得學習','我想問','隱藏'];
+  const rows = feed.map(f => [
+    f.ts ? new Date(f.ts).toLocaleString('zh-TW') : '',
+    f.group||'',
+    (f.avg||0).toFixed(2),
+    f.name||'匿名',
+    ...(cfg.criteria||[]).map(c=>(f.scores||{})[c.id]||0),
+    f.good||'',
+    f.ask||'',
+    f.hidden ? '隱藏' : '',
+  ]);
+
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+  XLSX.utils.book_append_sheet(wb, ws, '回饋明細');
+  XLSX.writeFile(wb, `${CLS_NAME[cls]}_同儕互評_${new Date().toLocaleDateString('zh-TW').replace(/\//g,'-')}.xlsx`);
+  toast('Excel 已匯出 ✓');
+}
+window.exportExcel = exportExcel;
+
+// ── 設定嚮導 ─────────────────────────────────────────────
+function setupWizardHtml() {
+  return `
+    <ol style="padding-left:0;list-style:none;margin:0">
+      <li style="display:flex;gap:12px;margin-bottom:12px;align-items:flex-start">
+        <span class="step-num">1</span><div>新建一個 <strong>Google 試算表</strong></div>
+      </li>
+      <li style="display:flex;gap:12px;margin-bottom:12px;align-items:flex-start">
+        <span class="step-num">2</span><div>點選「<strong>擴充功能 → Apps Script</strong>」</div>
+      </li>
+      <li style="display:flex;gap:12px;margin-bottom:12px;align-items:flex-start">
+        <span class="step-num">3</span>
+        <div>貼上 <code>apps-script.gs</code> 的內容，把 <code>ADMIN_PASSWORD</code> 改成你的密碼，儲存。
+          <br><button class="btn btn-ghost btn-sm mt-1" onclick="copyGasCode()">📋 複製 apps-script.gs 程式碼</button>
+        </div>
+      </li>
+      <li style="display:flex;gap:12px;margin-bottom:12px;align-items:flex-start">
+        <span class="step-num">4</span><div>「<strong>部署 → 新增部署作業 → 網頁應用程式</strong>」：執行身分「我」、存取權「所有人」→ 授權</div>
+      </li>
+      <li style="display:flex;gap:12px;margin-bottom:12px;align-items:flex-start">
+        <span class="step-num">5</span>
+        <div>複製 <code>.../exec</code> 網址，貼到下方：
+          <div class="d-flex mt-1">
+            <input type="text" id="api-input" placeholder="https://script.google.com/macros/s/.../exec" class="flex-1" style="font-size:13px">
+            <button class="btn btn-primary btn-sm" onclick="connectApi()" style="white-space:nowrap">連線</button>
+          </div>
+          <div id="api-err" class="hidden text-sm mt-1" style="color:#c53030"></div>
+        </div>
+      </li>
+    </ol>`;
+}
+
+async function connectApi() {
+  const url = document.getElementById('api-input').value.trim();
+  if (!url) { document.getElementById('api-err').textContent = '請輸入網址'; document.getElementById('api-err').classList.remove('hidden'); return; }
+  const btn = document.querySelector('[onclick="connectApi()"]');
+  btn.disabled = true; btn.textContent = '測試中...';
+  const res = await testApiConnection(url);
+  if (res.ok) {
+    setApiUrl(url);
+    toast('連線成功！重新載入中...');
+    setTimeout(() => location.reload(), 1000);
+  } else {
+    document.getElementById('api-err').textContent = '連線失敗：' + res.error;
+    document.getElementById('api-err').classList.remove('hidden');
+    btn.disabled = false; btn.textContent = '連線';
+  }
+}
+window.connectApi = connectApi;
+
+function copyGasCode() {
+  fetch('apps-script.gs').then(r=>r.text()).then(t=>{ copyText(t); toast('已複製 apps-script.gs ✓'); }).catch(()=>toast('請直接複製 apps-script.gs 檔案'));
+}
+window.copyGasCode = copyGasCode;
+</script>
+</body>
+</html>
