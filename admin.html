@@ -60,6 +60,9 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('pw-btn').addEventListener('click', tryLogin);
   document.getElementById('pw-input').addEventListener('keydown', e => { if(e.key==='Enter') tryLogin(); });
   if (DEMO) { adminPw = DEMO_PW; afterLogin(); return; }
+  // 若 URL 帶有 api 參數，自動儲存到 localStorage
+  const apiParam = new URLSearchParams(location.search).get('api');
+  if (apiParam) setApiUrl(apiParam);
   // 若未設定 API 網址，顯示輸入欄
   if (!getApiUrl()) {
     document.getElementById('api-setup-block').style.display = '';
