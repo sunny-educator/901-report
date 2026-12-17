@@ -213,6 +213,12 @@ function makeQrSvg(text, size = 160) {
 }
 
 // ── 時間格式 ───────────────────────────────────────────────
+// 相容查找分數：早期資料用 c.text 當 key，新資料用 c.id
+function getScore(f, c) {
+  const s = f.scores || {};
+  return s[c.id] || s[c.text] || 0;
+}
+
 function timeAgo(ts) {
   if (!ts) return '';
   const d = Date.now() - ts;

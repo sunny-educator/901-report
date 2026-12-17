@@ -84,7 +84,7 @@ function renderPage() {
 
   // 全班平均（用於參考線）
   const classAvgs = (settings.criteria||[]).map(c => {
-    const vals = feed.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+    const vals = feed.map(f=>(getScore(f,c))).filter(Boolean);
     return { id: c.id, avg: vals.length?(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(2):null };
   });
   const totalClassAvg = feed.length ? (feed.reduce((s,f)=>s+(f.avg||0),0)/feed.length).toFixed(2) : null;
@@ -130,7 +130,7 @@ function renderGroupReport(group, classAvgs, totalClassAvg, addBreak) {
 
   // 分數統計
   const criStats = (settings.criteria||[]).map(c => {
-    const vals = gf.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+    const vals = gf.map(f=>(getScore(f,c))).filter(Boolean);
     const avg = vals.length ? vals.reduce((a,b)=>a+b,0)/vals.length : 0;
     const classRef = classAvgs.find(x=>x.id===c.id);
     return { ...c, avg, pct: (avg/5*100).toFixed(0), classAvg: classRef?.avg };
@@ -249,7 +249,7 @@ function copyForAI() {
     const avg = (gf.reduce((s,f)=>s+(f.avg||0),0)/gf.length).toFixed(1);
     text += `\n=== ${g} === （${gf.length} 份，平均 ${avg} 分）\n`;
     (settings.criteria||[]).forEach(c => {
-      const vals = gf.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+      const vals = gf.map(f=>(getScore(f,c))).filter(Boolean);
       const a = vals.length ? (vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(1) : '-';
       text += `  ${c.text}：${a} 分\n`;
     });
@@ -273,7 +273,7 @@ function copyGroupForAI(group) {
   text += `組別：${group}（${CLS_NAME[cls]}）\n評分項目：${(settings.criteria||[]).map(c=>c.text).join('、')}\n\n`;
   gf.forEach(f => {
     text += `\n[回饋 ${f.name||'匿名'}]\n`;
-    (settings.criteria||[]).forEach(c => { text += `  ${c.text}：${(f.scores||{})[c.id]||0} 分\n`; });
+    (settings.criteria||[]).forEach(c => { text += `  ${c.text}：${getScore(f,c)} 分\n`; });
     if (f.good) text += `  值得學習：${f.good}\n`;
     if (f.ask) text += `  想問：${f.ask}\n`;
   });

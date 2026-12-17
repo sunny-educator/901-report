@@ -131,7 +131,7 @@ function renderAdmin() {
 
   // 各項統計
   const stats = (cfg.criteria||[]).map(c => {
-    const vals = feed.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+    const vals = feed.map(f=>(getScore(f,c))).filter(Boolean);
     return { text: c.text, avg: vals.length?(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(2):'-', n:vals.length };
   });
   const totalAvg = feed.length ? (feed.reduce((s,f)=>(s + (f.avg||0)), 0)/feed.length).toFixed(2) : '-';
@@ -246,7 +246,7 @@ function renderAdmin() {
               if (!gf.length) return `<tr><td style="padding:6px 8px">${esc(g)}</td><td colspan="99" style="padding:6px 8px;color:var(--muted)">0 份</td></tr>`;
               const gavg = (gf.reduce((s,f)=>s+(f.avg||0),0)/gf.length).toFixed(1);
               const criAvgs = (cfg.criteria||[]).map(c=>{
-                const vals=gf.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+                const vals=gf.map(f=>(getScore(f,c))).filter(Boolean);
                 return vals.length?(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(1):'-';
               });
               return `<tr style="border-bottom:1px solid var(--border)">
@@ -322,7 +322,7 @@ function renderFeedList(feed, cfg) {
         </button>
       </div>
       <div style="font-size:12px;color:var(--muted);margin:3px 0">
-        ${(cfg.criteria||[]).map(c=>`${esc(c.text)}:${(item.scores||{})[c.id]||0}★`).join(' | ')}
+        ${(cfg.criteria||[]).map(c=>`${esc(c.text)}:${getScore(item,c)}★`).join(' | ')}
       </div>
       ${item.good?`<div style="font-size:14px">✨ ${esc(item.good)}</div>`:''}
       ${item.ask?`<div style="font-size:13px;color:var(--muted)">❓ ${esc(item.ask)}</div>`:''}
@@ -515,7 +515,7 @@ function copyForAI() {
   text += `\n=== 所有回饋 ===\n`;
   feed.forEach(f => {
     text += `\n[${f.group}] ${f.name||'匿名'}\n`;
-    (cfg.criteria||[]).forEach(c=>{text += `  ${c.text}：${(f.scores||{})[c.id]||0} 分\n`;});
+    (cfg.criteria||[]).forEach(c=>{text += `  ${c.text}：${getScore(f,c)} 分\n`;});
     if (f.good) text += `  值得學習：${f.good}\n`;
     if (f.ask) text += `  想問：${f.ask}\n`;
   });
@@ -548,7 +548,7 @@ async function exportExcel() {
     f.group||'',
     (f.avg||0).toFixed(2),
     f.name||'匿名',
-    ...(cfg.criteria||[]).map(c=>(f.scores||{})[c.id]||0),
+    ...(cfg.criteria||[]).map(c=>getScore(f,c)),
     f.good||'',
     f.ask||'',
     f.hidden ? '隱藏' : '',

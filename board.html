@@ -118,7 +118,7 @@ function renderBoard(hasNew) {
 
   // 各項平均（只算當前組別）
   const avgs = (cfg.criteria || []).map(c => {
-    const vals = groupFeed.map(f=>((f.scores||{})[c.id]||0)).filter(Boolean);
+    const vals = groupFeed.map(f=>(getScore(f,c))).filter(Boolean);
     return { text: c.text, avg: vals.length?(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(1):'-', n:vals.length };
   });
 
@@ -131,7 +131,7 @@ function renderBoard(hasNew) {
           <span class="feed-time">${esc(item.name||'匿名')} · ${timeAgo(item.ts)}</span>
         </div>
         <div class="feed-scores">
-          ${(cfg.criteria||[]).map(c=>`${esc(c.text)}${'★'.repeat((item.scores||{})[c.id]||0)}${'☆'.repeat(5-((item.scores||{})[c.id]||0))}`).join(' · ')}
+          ${(cfg.criteria||[]).map(c=>`${esc(c.text)}${'★'.repeat(getScore(item,c))}${'☆'.repeat(5-(getScore(item,c)))}`).join(' · ')}
         </div>
         ${item.good?`<div class="feed-good">✨ ${esc(item.good)}</div>`:''}
         ${item.ask?`<div class="feed-ask">❓ ${esc(item.ask)}</div>`:''}
